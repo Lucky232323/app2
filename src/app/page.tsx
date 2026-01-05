@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useEffect, useCallback } from 'react';
-import { FirebaseClientProvider, useUser, useDoc } from '@/firebase';
+import { FirebaseClientProvider, useUser, useDoc, useFirebase } from '@/firebase';
 import SplashScreen from '@/components/app/SplashScreen';
 import RoleSelectionPage from '@/components/app/RoleSelectionPage';
 import LoginPage from '@/components/app/LoginPage';
@@ -40,6 +40,7 @@ import ChatPage from '@/app/chat/page';
 
 import type { User, Ride, Screen } from '@/lib/types';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 
 
 function App() {
@@ -50,10 +51,10 @@ function App() {
   const [activeRideId, setActiveRideId] = useState<string | null>(null);
   const [activeChatRideId, setActiveChatRideId] = useState<string | null>(null);
 
-  const { user: firebaseUser, isUserLoading } = useUser();
+  const { user: firebaseUser, isUserLoading, firestore } = useFirebase();
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       if (currentScreen === 'splash') {
         if (isUserLoading) {
           // Stay on splash while checking auth
@@ -81,8 +82,47 @@ function App() {
               setCurrentScreen('home');
             }
           } else {
-            // This case might happen if local storage is cleared but Firebase session persists
-            setCurrentScreen('role-selection');
+            // Fallback: Try to fetch from Firestore
+            if (firestore) {
+              try {
+                // Try Rider Profile First
+                const userDocRef = doc(firestore, 'userProfiles', firebaseUser.uid);
+                const userDocSnap = await getDoc(userDocRef);
+
+                if (userDocSnap.exists()) {
+                  const userData = userDocSnap.data() as User;
+                  setAppUser(userData);
+                  setUserRole('rider');
+                  setCurrentScreen('home');
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-user', JSON.stringify(userData));
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-role', 'rider');
+                  return;
+                }
+
+                // Try Captain Profile
+                const captainDocRef = doc(firestore, 'captainProfiles', firebaseUser.uid);
+                const captainDocSnap = await getDoc(captainDocRef);
+
+                if (captainDocSnap.exists()) {
+                  const captainData = captainDocSnap.data() as User;
+                  setAppUser(captainData);
+                  setUserRole('captain');
+                  setCurrentScreen('captain-dashboard');
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-user', JSON.stringify(captainData));
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-role', 'captain');
+                  return;
+                }
+
+                // If neither, go to role selection (e.g. fresh login but no profile created yet?)
+                setCurrentScreen('role-selection');
+
+              } catch (err) {
+                console.error("Error fetching user profile:", err);
+                setCurrentScreen('role-selection');
+              }
+            } else {
+              setCurrentScreen('role-selection');
+            }
           }
         } else {
           setCurrentScreen('role-selection');
@@ -91,7 +131,7 @@ function App() {
     }, 2500);
 
     return () => clearTimeout(timer);
-  }, [currentScreen, firebaseUser, isUserLoading]);
+  }, [currentScreen, firebaseUser, isUserLoading, firestore]);
 
   const handleRoleSelection = useCallback((role: 'rider' | 'captain' | 'admin') => {
     setUserRole(role);

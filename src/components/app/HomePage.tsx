@@ -34,7 +34,7 @@ export default function HomePage({ user, onRideComplete, navigateTo, handleLogou
   const [destination, setDestination] = useState('');
   // const [activeRideId, setActiveRideId] = useState<string | null>(null); // Lifted up
   const [selectedService, setSelectedService] = useState<Service['id']>('Bike');
-  const [mapCenter, setMapCenter] = useState<google.maps.LatLngLiteral | null>(null);
+  const [mapCenter, setMapCenter] = useState<{ lat: number, lng: number } | null>(null);
 
   const { toast } = useToast();
   const { firestore, user: firebaseUser } = useFirebase();
@@ -74,7 +74,7 @@ export default function HomePage({ user, onRideComplete, navigateTo, handleLogou
     setStage('selecting_service');
   };
 
-  const handleBook = async (service: Service['id']) => {
+  const handleBook = async (service: Service['id'], details?: any) => {
     if (!firestore || !firebaseUser || !user) {
       toast({ variant: "destructive", title: "Error", description: "You must be logged in to book a ride." });
       return;
@@ -91,9 +91,14 @@ export default function HomePage({ user, onRideComplete, navigateTo, handleLogou
         dropLocation: destination,
         status: 'SEARCHING',
         service: service,
-        estimatedFare: service === 'Bike' ? 75 : service === 'Auto' ? 120 : 180,
+        estimatedFare: details?.fare || (service === 'Bike' ? 75 : service === 'Auto' ? 120 : 180),
+        bookingMode: details?.bookingMode || 'daily',
+        rentalPackage: details?.rentalPackage || null,
+        receiverName: details?.receiverName || null,
+        receiverPhone: details?.receiverPhone || null,
         createdAt: serverTimestamp(),
         paymentMethod: 'Cash',
+        otp: Math.floor(1000 + Math.random() * 9000).toString(), // Generate 4-digit OTP
       };
 
       const ridesCollection = collection(firestore, "rides");
@@ -201,14 +206,39 @@ export default function HomePage({ user, onRideComplete, navigateTo, handleLogou
 
       {stage === 'idle' && (
         <>
+          <div className="absolute top-20 left-0 right-0 p-4 space-y-4">
+            {/* Services Grid */}
+            <div className="grid grid-cols-4 gap-2">
+              {['Bike', 'Auto', 'Cab', 'Parcel'].map((item) => (
+                <div key={item} className="flex flex-col items-center bg-card p-3 rounded-xl shadow-sm border border-border/50 transition-all hover:scale-105 active:scale-95 cursor-pointer" onClick={() => setStage('searching')}>
+                  <div className="w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-1">
+                    {/* Icons can be dynamic based on item, keeping simple for now */}
+                    <div className="w-8 h-8 rounded-full bg-primary/20" />
+                  </div>
+                  <span className="text-xs font-semibold">{item}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Saved Places */}
+            <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-hide">
+              {['Home', 'Office', 'Gym', 'Mall'].map((place) => (
+                <Button key={place} variant="outline" className="rounded-full px-6 h-9 bg-card/90 shadow-sm border-0 whitespace-nowrap" onClick={() => setStage('searching')}>
+                  {place}
+                </Button>
+              ))}
+            </div>
+          </div>
+
           <div className="absolute bottom-28 right-4 z-10">
             <Button variant="ghost" size="icon" className="h-14 w-14 bg-card rounded-full shadow-lg" onClick={handleCenterMap}>
               <Crosshair className="h-7 w-7" />
             </Button>
           </div>
-          <div className="absolute bottom-0 left-0 right-0 p-4">
-            <Button className="w-full h-14 text-lg rounded-xl shadow-lg" onClick={() => setStage('searching')}>
-              Where to?
+          <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background/90 to-transparent pt-10">
+            <Button className="w-full h-14 text-lg rounded-xl shadow-lg justify-start px-4 text-muted-foreground bg-card hover:bg-card border-2 border-primary/10" variant="secondary" onClick={() => setStage('searching')}>
+              <div className="w-2 h-2 rounded-full bg-green-500 mr-3" />
+              Where are you going?
             </Button>
           </div>
         </>

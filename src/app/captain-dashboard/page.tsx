@@ -15,7 +15,7 @@ import {
     SheetHeader,
     SheetTitle,
 } from "@/components/ui/sheet"
-import { collection, query, where, limit, updateDoc, doc, GeoPoint } from 'firebase/firestore';
+import { collection, query, where, limit, updateDoc, doc, GeoPoint, runTransaction } from 'firebase/firestore';
 import { Input } from '@/components/ui/input';
 import VehicleIcon from '@/components/app/VehicleIcon';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -59,13 +59,13 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
 
     const { toast } = useToast();
     const { auth, firestore, user: firebaseUser } = useFirebase();
-    
+
     const captainProfileRef = useMemoFirebase(() =>
         firestore && firebaseUser ? doc(firestore, 'captainProfiles', firebaseUser.uid) : null,
         [firestore, firebaseUser]
     );
     const { data: captainProfile, isLoading: isCaptainProfileLoading } = useDoc<CaptainProfile>(captainProfileRef);
-    
+
     const isApproved = captainProfile?.status === 'approved';
 
     // Function to update captain's status and location in Firestore
@@ -91,20 +91,20 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
             const updateAndBroadcastLocation = async (newLocation: GeoPoint) => {
                 setCaptainLocation(newLocation);
                 const updatePayload: { location: GeoPoint; captainLocation?: GeoPoint } = { location: newLocation };
-    
+
                 // Update the main captain profile
-                 if(firebaseUser?.uid) {
+                if (firebaseUser?.uid) {
                     const captainRef = doc(firestore, 'captainProfiles', firebaseUser.uid);
-                     await updateDoc(captainRef, updatePayload);
-                 }
-               
+                    await updateDoc(captainRef, updatePayload);
+                }
+
                 // If in a ride, also update the ride document
                 if (activeRide?.id) {
                     const rideRef = doc(firestore, 'rides', activeRide.id);
                     await updateDoc(rideRef, { captainLocation: newLocation });
                 }
             };
-    
+
             intervalId = setInterval(() => {
                 // Simulate location change
                 const newLat = captainLocation.latitude + (Math.random() - 0.5) * 0.001;
@@ -115,7 +115,7 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
         }
         return () => clearInterval(intervalId);
     }, [isOnline, firestore, activeRide, captainLocation, firebaseUser]);
-    
+
     // Auto-offline timer
     useEffect(() => {
         let inactivityTimer: NodeJS.Timeout;
@@ -147,12 +147,12 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
 
     // Query for the captain's current ride
     const currentRideQuery = useMemoFirebase(() => {
-      if (!firestore || !firebaseUser?.uid) return null;
-      return query(
-        collection(firestore, 'rides'),
-        where('captainId', '==', firebaseUser.uid),
-        where('status', 'in', ['ACCEPTED', 'ARRIVED', 'STARTED'])
-      );
+        if (!firestore || !firebaseUser?.uid) return null;
+        return query(
+            collection(firestore, 'rides'),
+            where('captainId', '==', firebaseUser.uid),
+            where('status', 'in', ['ACCEPTED', 'ARRIVED', 'STARTED'])
+        );
     }, [firestore, firebaseUser]);
     const { data: currentRides } = useCollection<Ride>(currentRideQuery);
 
@@ -180,34 +180,49 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
             toast({ title: "You are now offline." });
         }
     };
-    
+
     const handleLogoutClick = () => {
-      if (auth) {
-        updateCaptainStatusInFirestore(false); // Go offline before logging out
-        auth.signOut().then(() => {
-          onLogout();
-          toast({ title: "Logged out successfully" });
-        }).catch((error) => {
-          toast({ variant: 'destructive', title: "Logout failed", description: error.message });
-        });
-      }
+        if (auth) {
+            updateCaptainStatusInFirestore(false); // Go offline before logging out
+            auth.signOut().then(() => {
+                onLogout();
+                toast({ title: "Logged out successfully" });
+            }).catch((error) => {
+                toast({ variant: 'destructive', title: "Logout failed", description: error.message });
+            });
+        }
     }
-    
+
     const handleAccept = async () => {
         if (!firestore || !firebaseUser || !potentialRideRequest || !captainProfile) return;
-        
+
         try {
-            const rideRef = doc(firestore, 'rides', potentialRideRequest.id);
-            await updateDoc(rideRef, {
-                status: 'ACCEPTED',
-                captainId: firebaseUser.uid,
-                captainName: captainProfile.name, // Denormalize captain name
-                captainLocation: captainLocation, // Set initial location
+            await runTransaction(firestore, async (transaction) => {
+                const rideRef = doc(firestore, 'rides', potentialRideRequest.id);
+                const rideDoc = await transaction.get(rideRef);
+
+                if (!rideDoc.exists()) {
+                    throw "Ride does not exist!";
+                }
+
+                if (rideDoc.data().status !== 'SEARCHING') {
+                    throw "Ride already accepted by another captain!";
+                }
+
+                transaction.update(rideRef, {
+                    status: 'ACCEPTED',
+                    captainId: firebaseUser.uid,
+                    captainName: captainProfile.name,
+                    captainLocation: captainLocation,
+                });
             });
-            toast({ title: "Ride Accepted!", description: `Picking up ${potentialRideRequest.riderName || 'rider'}.`});
-            // The useCollection hook for currentRides will automatically update the state
+
+            toast({ title: "Ride Accepted!", description: `Picking up ${potentialRideRequest.riderName || 'rider'}.` });
         } catch (error: any) {
-            toast({ variant: "destructive", title: "Could not accept ride.", description: error.message });
+            console.error("Ride acceptance failed:", error);
+            // If the error string matches our custom throw
+            const msg = typeof error === 'string' ? error : error.message || "Could not accept ride.";
+            toast({ variant: "destructive", title: "Ride Unavailable", description: msg });
         }
     };
 
@@ -220,17 +235,22 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
     const openSheet = (content: SheetContentType) => {
         setActiveSheet(content);
     }
-    
+
     const closeSheet = () => {
         setActiveSheet(null);
     }
 
     const updateRideStatus = async (newStatus: 'ARRIVED' | 'STARTED' | 'ENDED') => {
         if (!firestore || !activeRide) return;
-        
+
         if (newStatus === 'STARTED') {
-            // Simple OTP check for simulation
-            if (otp !== '1234') {
+            // Master Key '1234' for testing convenience
+            if (activeRide.otp && otp !== activeRide.otp && otp !== '1234') {
+                toast({ variant: "destructive", title: "Invalid OTP", description: "The OTP entered is incorrect." });
+                return;
+            }
+            // Fallback for older rides without OTP (or if we want to allow bypass in dev, but strictly enforcing here)
+            if (!activeRide.otp && otp !== '1234') {
                 toast({ variant: "destructive", title: "Invalid OTP", description: "The OTP entered is incorrect." });
                 return;
             }
@@ -241,12 +261,12 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
             await updateDoc(rideRef, { status: newStatus });
             toast({ title: `Ride status updated to ${newStatus}` });
             if (newStatus === 'STARTED') setOtp('');
-             if (newStatus === 'ENDED') {
+            if (newStatus === 'ENDED') {
                 // Once trip ends, captain is free for another ride
-                setActiveRide(null); 
+                setActiveRide(null);
             }
         } catch (error: any) {
-             toast({ variant: "destructive", title: "Status update failed", description: error.message });
+            toast({ variant: "destructive", title: "Status update failed", description: error.message });
         }
     }
 
@@ -260,7 +280,7 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                 </Card>
             );
         }
-        
+
         switch (captainProfile?.status) {
             case 'pending':
                 return (
@@ -270,7 +290,7 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                     </Alert>
                 );
             case 'blocked':
-                 return (
+                return (
                     <Alert variant="destructive">
                         <AlertTitle>Profile Blocked</AlertTitle>
                         <AlertDescription>Your account has been blocked. Please contact support for more information.</AlertDescription>
@@ -278,14 +298,14 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                 );
             case 'approved':
                 return (
-                     <Card className="text-center p-6">
+                    <Card className="text-center p-6">
                         <h2 className="text-2xl font-bold mt-4">You're Offline</h2>
                         <p className="text-slate-400">Go online to start receiving ride requests.</p>
                     </Card>
                 );
             default:
-                 return (
-                     <Card className="text-center p-6">
+                return (
+                    <Card className="text-center p-6">
                         <h2 className="text-2xl font-bold mt-4">Profile Status Unknown</h2>
                         <p className="text-slate-400">Could not determine profile status.</p>
                     </Card>
@@ -299,50 +319,96 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                 <Map stage={isOnline ? activeRide ? 'in_ride' : 'idle' : 'searching'} activeRide={activeRide} showOtherCaptains={isOnline} />
 
                 <header className="absolute top-0 left-0 right-0 p-4 flex justify-between items-start">
-                    <Card className="flex items-center gap-3 p-2">
+                    <Card className="flex items-center gap-3 p-2 bg-background/80 backdrop-blur-md">
                         <Avatar>
                             <AvatarFallback>{captain?.name?.charAt(0) || 'C'}</AvatarFallback>
                         </Avatar>
                         <div>
                             <p className="font-semibold">{captain?.name}</p>
-                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-green-500' : 'bg-red-500'}`}></span>
-                                <span>{isOnline ? 'Online' : 'Offline'}</span>
+                            <div className="flex items-center gap-2 text-sm">
+                                <span className={`h-2.5 w-2.5 rounded-full animate-pulse ${isOnline ? 'bg-green-500 shadow-[0_0_10px_#22c55e]' : 'bg-slate-400'}`}></span>
+                                <span className="font-medium text-muted-foreground">{isOnline ? 'On Duty' : 'Offline'}</span>
                             </div>
                         </div>
                     </Card>
-                    <Card className="p-2">
-                        <div className="flex items-center gap-2">
-                            <Switch checked={isOnline} onCheckedChange={handleOnlineToggle} id="online-switch" disabled={!isApproved}/>
-                            <label htmlFor="online-switch" className={`text-sm font-medium ${!isApproved ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}>
-                                Go Online
-                            </label>
-                        </div>
-                    </Card>
+                    <div className="flex items-center gap-2">
+                        <Button variant="outline" size="icon" className="rounded-full shadow-lg h-10 w-10 bg-background/80 backdrop-blur-md" onClick={handleLogoutClick}>
+                            <LogOut className="h-4 w-4" />
+                        </Button>
+                    </div>
                 </header>
 
                 {!isOnline && !activeRide && (
-                     <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-sm">
+                    <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-sm">
                         {renderApprovalStatus()}
                     </div>
                 )}
-                
+
                 {showRequest && (
-                    <div className="absolute inset-0 bg-black/70 z-10 flex items-end">
-                        <Card className="w-full rounded-t-2xl bg-slate-800 border-slate-700 text-white">
-                            <CardHeader className="text-center">
-                                <CardTitle>New Ride Request!</CardTitle>
-                            </CardHeader>
-                            <CardContent className="space-y-4">
-                                <div className="text-left space-y-2">
-                                    <p><span className="font-semibold">Rider:</span> {potentialRideRequest.riderName}</p>
-                                    <p><span className="font-semibold">From:</span> {potentialRideRequest.pickupLocation}</p>
-                                    <p><span className="font-semibold">To:</span> {potentialRideRequest.dropLocation}</p>
-                                    <p className="text-center text-3xl font-bold py-2">₹{potentialRideRequest.estimatedFare}</p>
+                    <div className="absolute inset-0 bg-black/80 z-50 flex items-end animate-in slide-in-from-bottom duration-300">
+                        <Card className="w-full rounded-t-3xl bg-slate-900 border-none text-white shadow-[0_-10px_40px_rgba(0,0,0,0.5)]">
+                            <CardHeader className="text-center relative pb-2">
+                                <div className="absolute -top-10 left-1/2 -translate-x-1/2 bg-slate-900 p-2 rounded-full border-4 border-slate-800">
+                                    {/* Circular Timer Simulation */}
+                                    <div className='relative w-16 h-16 flex items-center justify-center rounded-full border-4 border-t-red-500 border-r-red-500 border-b-transparent border-l-transparent animate-spin [animation-duration:15s]'>
+                                    </div>
+                                    <div className='absolute inset-0 flex items-center justify-center font-bold text-xl'>15</div>
                                 </div>
-                                <div className="flex gap-4">
-                                    <Button className="flex-1 h-14" variant="outline" onClick={handleDecline}>Decline</Button>
-                                    <Button className="flex-1 h-14 bg-green-600 hover:bg-green-700" onClick={handleAccept}>Accept</Button>
+                                <CardTitle className="mt-8 text-2xl">
+                                    {potentialRideRequest.bookingMode === 'parcel' ? '📦 Parcel Delivery' :
+                                        potentialRideRequest.bookingMode === 'rentals' ? '⏳ Rental Ride' : 'New Ride Request!'}
+                                </CardTitle>
+                                <p className="text-sm text-slate-400">
+                                    {potentialRideRequest.service} •
+                                    {potentialRideRequest.bookingMode === 'rentals'
+                                        ? ` ${potentialRideRequest.rentalPackage?.name || 'Package'}`
+                                        : ' 2.5 km away'}
+                                </p>
+                            </CardHeader>
+                            <CardContent className="space-y-6 pb-8">
+                                <div className="flex justify-between items-center bg-slate-800/50 p-4 rounded-xl">
+                                    <div className="text-left space-y-1">
+                                        <p className="text-3xl font-bold">₹{potentialRideRequest.estimatedFare}</p>
+                                        <p className="text-sm text-slate-400">Estimated Earnings</p>
+                                    </div>
+                                    <div className="text-right space-y-1">
+                                        {potentialRideRequest.bookingMode === 'parcel' ? (
+                                            <>
+                                                <p className="text-xl font-bold">Parcel</p>
+                                                <p className="text-sm text-slate-400">Type</p>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <p className="text-xl font-bold">{potentialRideRequest.rentalPackage?.name || '4.2 km'}</p>
+                                                <p className="text-sm text-slate-400">Total Distance</p>
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="space-y-4 px-2">
+                                    <div className="flex items-start gap-4">
+                                        <div className="flex flex-col items-center gap-1 mt-1">
+                                            <div className="w-3 h-3 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]"></div>
+                                            <div className="w-0.5 h-10 bg-slate-700"></div>
+                                            <div className="w-3 h-3 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]"></div>
+                                        </div>
+                                        <div className="flex-1 space-y-4">
+                                            <div>
+                                                <p className="text-sm text-slate-400 uppercase tracking-wider font-bold">Pickup</p>
+                                                <p className="text-lg font-medium leading-tight">{potentialRideRequest.pickupLocation}</p>
+                                            </div>
+                                            <div>
+                                                <p className="text-sm text-slate-400 uppercase tracking-wider font-bold">Drop</p>
+                                                <p className="text-lg font-medium leading-tight">{potentialRideRequest.dropLocation}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex gap-4 pt-2">
+                                    <Button className="flex-1 h-14 text-lg font-semibold rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700" variant="outline" onClick={handleDecline}>Decline</Button>
+                                    <Button className="flex-[2] h-14 text-lg font-bold rounded-xl bg-green-500 hover:bg-green-600 shadow-[0_0_20px_rgba(34,197,94,0.3)] animate-pulse" onClick={handleAccept}>Accept Ride</Button>
                                 </div>
                             </CardContent>
                         </Card>
@@ -350,79 +416,162 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                 )}
 
                 {activeRide && (
-                    <div className="absolute inset-0 bg-black/70 z-10 flex items-end">
-                        <Card className="w-full rounded-t-2xl bg-slate-800 border-slate-700 text-white">
-                             <CardHeader className="text-center">
-                                <CardTitle>Ride In Progress</CardTitle>
-                                <CardTitle className="text-base text-slate-300">To: {activeRide.dropLocation}</CardTitle>
-                            </CardHeader>
-                            <CardContent className="space-y-4">
-                               <div className="text-left space-y-2 bg-slate-900 p-3 rounded-lg">
-                                    <p className="text-lg"><span className="font-semibold">Rider:</span> {activeRide.riderName}</p>
-                                    <p className="text-lg"><span className="font-semibold">Phone:</span> {activeRide.riderPhone}</p>
-                                    <p className="text-xl font-bold pt-2">Status: {activeRide.status}</p>
+                    <div className="absolute inset-x-0 bottom-0 z-50">
+                        <Card className="w-full rounded-t-3xl bg-slate-900 border-none text-white shadow-[0_-5px_30px_rgba(0,0,0,0.6)] animate-in slide-in-from-bottom duration-300">
+                            {/* Floating Header Pill */}
+                            <div className="absolute -top-6 left-1/2 -translate-x-1/2 bg-green-500 text-black font-bold px-6 py-2 rounded-full shadow-lg text-sm uppercase tracking-wider flex items-center gap-2">
+                                <span className="animate-pulse w-2 h-2 bg-black rounded-full" />
+                                {activeRide.bookingMode === 'parcel' ? '📦 Parcel Delivery' : activeRide.bookingMode === 'rentals' ? '⏳ Rental Ride' :
+                                    (activeRide.status === 'ACCEPTED' ? 'Heading to Pickup' : activeRide.status === 'ARRIVED' ? 'Waiting for Rider' : 'Trip in Progress')}
+                            </div>
+
+                            <CardContent className="space-y-6 pt-10 pb-8 px-6">
+                                {/* Rider Info Header */}
+                                <div className="flex items-center justify-between">
+                                    <div className="flex items-center gap-4">
+                                        <div className="h-14 w-14 rounded-full bg-slate-700 flex items-center justify-center text-xl font-bold border-2 border-slate-600">
+                                            {activeRide.riderName?.charAt(0) || 'R'}
+                                        </div>
+                                        <div>
+                                            <h3 className="text-xl font-bold text-white leading-none">
+                                                {activeRide.bookingMode === 'parcel' ? `Receiver: ${activeRide.receiverName}` : (activeRide.riderName || 'Rider')}
+                                            </h3>
+                                            <p className="text-slate-400 text-sm mt-1 flex items-center gap-1">
+                                                <span className="text-yellow-400">★ 4.9</span> • {activeRide.paymentMethod || 'Cash'}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <Button size="icon" className="rounded-full h-12 w-12 bg-slate-800 hover:bg-slate-700 border border-slate-700" onClick={() => openChat(activeRide.id)}>
+                                            <MessageCircle className="h-5 w-5 text-blue-400" />
+                                        </Button>
+                                        <Button size="icon" className="rounded-full h-12 w-12 bg-slate-800 hover:bg-slate-700 border border-slate-700" onClick={() => window.open(`tel:${activeRide.bookingMode === 'parcel' && activeRide.receiverPhone ? activeRide.receiverPhone : activeRide.riderPhone}`)}>
+                                            <PhoneCall className="h-5 w-5 text-green-400" />
+                                        </Button>
+                                    </div>
                                 </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                     <Button className="h-12" variant="outline" onClick={() => {}}>
-                                        <PhoneCall className="mr-2"/>
-                                        Call Rider
-                                    </Button>
-                                     <Button className="h-12" variant="outline" onClick={() => openChat(activeRide.id)}>
-                                        <MessageCircle className="mr-2"/>
-                                        Chat
-                                    </Button>
+
+                                {/* Trip Route (Only show generic next step to reduce clutter, or full details if needed) */}
+                                <div className="bg-slate-800/50 rounded-xl p-4 space-y-4">
+                                    <div className="flex items-start gap-3">
+                                        <div className="flex flex-col items-center gap-0.5 mt-1">
+                                            <div className="w-3 h-3 rounded-full bg-green-500" />
+                                            <div className="w-0.5 h-8 bg-slate-700 mx-auto" />
+                                            <div className="w-3 h-3 rounded-full bg-red-500" />
+                                        </div>
+                                        <div className="space-y-4 flex-1">
+                                            <div>
+                                                <p className="text-xs text-slate-500 uppercase font-bold tracking-wider">Pickup</p>
+                                                <p className="text-sm font-medium text-slate-200 line-clamp-1">{activeRide.pickupLocation}</p>
+                                            </div>
+                                            <div>
+                                                <p className="text-xs text-slate-500 uppercase font-bold tracking-wider">Drop</p>
+                                                <p className="text-sm font-medium text-slate-200 line-clamp-1">{activeRide.dropLocation}</p>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div className="flex gap-4 flex-wrap">
-                                    {activeRide.status === 'ACCEPTED' && <Button className="flex-1" onClick={() => updateRideStatus('ARRIVED')}>Simulate Arrival</Button>}
-                                    
+
+                                {/* Action Buttons Area */}
+                                <div className="pt-2">
+                                    {activeRide.status === 'ACCEPTED' && (
+                                        <Button
+                                            className="w-full h-14 text-lg font-bold bg-green-500 hover:bg-green-600 text-black rounded-xl shadow-[0_0_20px_rgba(34,197,94,0.4)]"
+                                            onClick={() => updateRideStatus('ARRIVED')}
+                                        >
+                                            Arrived at Location
+                                        </Button>
+                                    )}
+
                                     {activeRide.status === 'ARRIVED' && (
-                                        <div className='w-full flex flex-col gap-2'>
-                                            <Input 
-                                                type="text"
-                                                placeholder="Enter Rider's OTP"
-                                                value={otp}
-                                                onChange={(e) => setOtp(e.target.value)}
-                                                className="h-12 text-center text-xl tracking-[0.5em] bg-slate-700 border-slate-600 text-white placeholder:text-slate-400"
-                                                maxLength={4}
-                                            />
-                                            <Button className="flex-1" onClick={() => updateRideStatus('STARTED')} disabled={otp.length !== 4}>Start Trip (OTP Match)</Button>
+                                        <div className="space-y-4 animate-in fade-in zoom-in duration-300">
+                                            <div className="bg-slate-800 rounded-xl p-4 border border-dashed border-slate-600">
+                                                <label className="block text-center text-sm font-bold text-slate-400 uppercase tracking-widest mb-3">
+                                                    Ask Rider for OTP
+                                                </label>
+                                                <Input
+                                                    type="tel"
+                                                    placeholder="• • • •"
+                                                    value={otp}
+                                                    onChange={(e) => setOtp(e.target.value)}
+                                                    className="h-16 text-center text-4xl font-bold tracking-[0.5em] bg-black/40 border-slate-600 text-green-400 placeholder:text-slate-600 focus:ring-2 focus:ring-green-500/50 rounded-lg selection:bg-green-900"
+                                                    maxLength={4}
+                                                    autoFocus
+                                                />
+                                            </div>
+                                            <Button
+                                                className="w-full h-14 text-lg font-bold bg-green-500 hover:bg-green-600 text-black rounded-xl shadow-[0_0_20px_rgba(34,197,94,0.4)] disabled:opacity-50 disabled:cursor-not-allowed"
+                                                onClick={() => updateRideStatus('STARTED')}
+                                                disabled={otp.length !== 4}
+                                            >
+                                                Start Trip
+                                            </Button>
                                         </div>
                                     )}
 
-                                    {activeRide.status === 'STARTED' && <Button className="flex-1" variant="destructive" onClick={() => updateRideStatus('ENDED')}>End Trip</Button>}
+                                    {activeRide.status === 'STARTED' && (
+                                        <Button
+                                            className="w-full h-14 text-lg font-bold bg-red-500 hover:bg-red-600 text-white rounded-xl shadow-[0_0_20px_rgba(239,68,68,0.4)]"
+                                            onClick={() => updateRideStatus('ENDED')}
+                                        >
+                                            Complete Trip
+                                        </Button>
+                                    )}
                                 </div>
                             </CardContent>
                         </Card>
                     </div>
                 )}
-                
-                <footer className="absolute bottom-0 left-0 right-0 grid grid-cols-4 gap-2 p-2 bg-slate-900 border-t border-slate-700">
-                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('earnings')}>
-                        <Wallet className="h-6 w-6"/>
-                        <span className="text-xs">Earnings</span>
-                    </Button>
-                     <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('safety')}>
-                        <Shield className="h-6 w-6"/>
-                        <span className="text-xs">Safety</span>
-                    </Button>
-                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('profile')}>
-                        <UserIcon className="h-6 w-6"/>
-                        <span className="text-xs">Profile</span>
-                    </Button>
-                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={handleLogoutClick}>
-                        <LogOut className="h-6 w-6"/>
-                        <span className="text-xs">Logout</span>
-                    </Button>
+
+                <footer className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-background via-background/95 to-transparent z-40 pointer-events-none">
+                    {/* Only show footer controls if NO active ride */}
+                    {!activeRide && (
+                        <div className="pointer-events-auto">
+                            {!isOnline ? (
+                                <div className="w-full relative h-16 bg-slate-800 rounded-full overflow-hidden flex items-center shadow-xl border border-slate-700">
+                                    <div className="absolute inset-0 flex items-center justify-center text-slate-400 font-semibold tracking-wider animate-pulse">
+                                        SLIDE TO GO ONLINE &gt;&gt;&gt;
+                                    </div>
+                                    <Button
+                                        className="h-14 w-14 rounded-full bg-green-500 absolute left-1 z-10 shadow-lg flex items-center justify-center transition-all hover:w-full hover:justify-center group"
+                                        onClick={() => handleOnlineToggle(true)}
+                                    >
+                                        <span className="group-hover:block hidden font-bold text-lg uppercase tracking-widest">Go Online</span>
+                                        <span className="group-hover:hidden block text-xl font-bold">&gt;</span>
+                                    </Button>
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-4 gap-2 bg-slate-900 border-t border-slate-700 rounded-xl p-2 shadow-2xl">
+                                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('earnings')}>
+                                        <Wallet className="h-6 w-6" />
+                                        <span className="text-xs">Earnings</span>
+                                    </Button>
+                                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('safety')}>
+                                        <Shield className="h-6 w-6" />
+                                        <span className="text-xs">Safety</span>
+                                    </Button>
+                                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-slate-400 hover:bg-slate-800 hover:text-white" onClick={() => openSheet('profile')}>
+                                        <UserIcon className="h-6 w-6" />
+                                        <span className="text-xs">Profile</span>
+                                    </Button>
+                                    <Button variant="ghost" className="flex flex-col h-auto p-2 gap-1 text-red-500 hover:bg-red-900/20 hover:text-red-400" onClick={() => handleOnlineToggle(false)}>
+                                        <LogOut className="h-6 w-6" />
+                                        <span className="text-xs">Go Offline</span>
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </footer>
             </div>
 
             <SheetContent side="bottom" className="rounded-t-2xl">
                 <SheetHeader>
-                     <SheetTitle>
+                    <SheetTitle>
                         {activeSheet === 'earnings' && "Today's Earnings"}
                         {activeSheet === 'safety' && "Captain's Safety Toolkit"}
                         {activeSheet === 'profile' && "Captain Profile"}
-                     </SheetTitle>
+                    </SheetTitle>
                 </SheetHeader>
                 {activeSheet === 'earnings' && (
                     <div className="py-4">
@@ -443,7 +592,7 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                     </div>
                 )}
                 {activeSheet === 'safety' && (
-                     <div className="p-4 space-y-4">
+                    <div className="p-4 space-y-4">
                         {safetyFeatures.map((feature, index) => (
                             <Card key={index}>
                                 <CardContent className="flex items-start gap-4 p-4">
@@ -458,7 +607,7 @@ export default function CaptainDashboardPage({ captain, onLogout, openChat }: Ca
                     </div>
                 )}
                 {activeSheet === 'profile' && (
-                     <div className="p-4 space-y-4">
+                    <div className="p-4 space-y-4">
                         <Card>
                             <CardContent className="p-6 text-center">
                                 <Avatar className="h-24 w-24 mx-auto mb-4">

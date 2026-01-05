@@ -89,6 +89,12 @@ export type Ride = {
   status?: RideStatus;
   captainLocation?: GeoPoint;
   createdAt?: any;
+  otp?: string;
+  paymentMethod?: string;
+  bookingMode?: 'daily' | 'rentals' | 'parcel';
+  rentalPackage?: any;
+  receiverName?: string;
+  receiverPhone?: string;
 };
 
 export type Message = {

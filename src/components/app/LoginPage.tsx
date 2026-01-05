@@ -11,7 +11,7 @@ import { ArrowLeft } from 'lucide-react';
 import { useFirebase } from '@/firebase';
 import { signInAnonymously, User as FirebaseUser } from 'firebase/auth';
 import { useToast } from '@/hooks/use-toast';
-import { setDoc, doc } from 'firebase/firestore';
+import { setDoc, doc, getDoc } from 'firebase/firestore';
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 
 
@@ -47,17 +47,42 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
     e.preventDefault();
     setIsSubmitting(true);
     if (otp === '123456') {
-        try {
-            if(!auth) throw new Error("Auth not initialized");
-            // Sign in anonymously to get a UID for Firestore
-            if (!firebaseUser) {
-              await signInAnonymously(auth);
-            }
-            setStep('details');
-            toast({ title: "Phone number verified!" });
-        } catch(error: any) {
-            toast({ variant: 'destructive', title: "Authentication failed", description: error.message });
+      try {
+        if (!auth) throw new Error("Auth not initialized");
+
+        let userToUse = firebaseUser;
+        // Sign in anonymously if not already (or upgrade anonymously - simplifying for demo)
+        if (!userToUse) {
+          const credential = await signInAnonymously(auth);
+          userToUse = credential.user;
         }
+
+        if (firestore && userToUse) {
+          // CHECK IF USER EXISTS
+          const userDocRef = doc(firestore, 'userProfiles', userToUse.uid);
+          const userDoc = await getDoc(userDocRef);
+
+          if (userDoc.exists()) {
+            const userData = userDoc.data() as any;
+            // Existing user - LOGIN DIRECTLY
+            toast({ title: "Welcome back!", description: `Logged in as ${userData.name}` });
+            onLoginSuccess({
+              name: userData.name,
+              email: userData.email,
+              phone: userData.phoneNumber,
+              gender: userData.gender
+            }, userToUse);
+            return; // Stop here, don't set step to details
+          }
+        }
+
+        // New User - Go to Details
+        setStep('details');
+        toast({ title: "Phone verified!", description: "Please complete your profile." });
+
+      } catch (error: any) {
+        toast({ variant: 'destructive', title: "Authentication failed", description: error.message });
+      }
     } else {
       toast({ variant: 'destructive', title: "Invalid OTP", description: "Please enter '123456'." });
     }
@@ -71,7 +96,7 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
       const newUser: User = { name, email, phone: `+91${phone}`, gender };
       try {
         const userProfileRef = doc(firestore, "userProfiles", firebaseUser.uid);
-        
+
         const userProfileData = {
           id: firebaseUser.uid,
           phoneNumber: newUser.phone,
@@ -79,18 +104,18 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
           email: newUser.email,
           gender: newUser.gender,
         };
-        
+
         await setDoc(userProfileRef, userProfileData, { merge: true });
 
         onLoginSuccess(newUser, firebaseUser);
 
       } catch (error: any) {
-         toast({ variant: 'destructive', title: "Profile creation failed", description: error.message });
+        toast({ variant: 'destructive', title: "Profile creation failed", description: error.message });
       } finally {
         setIsSubmitting(false);
       }
     } else {
-        toast({ variant: 'destructive', title: "Missing Details", description: "Please fill out all required fields." });
+      toast({ variant: 'destructive', title: "Missing Details", description: "Please fill out all required fields." });
     }
   };
 
@@ -185,24 +210,24 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="h-14"
-                   required
+                  required
                 />
               </div>
-               <div className="space-y-2">
+              <div className="space-y-2">
                 <Label>Gender</Label>
                 <RadioGroup onValueChange={setGender} value={gender} className="flex gap-4 pt-2">
-                    <div className="flex items-center space-x-2">
-                        <RadioGroupItem value="male" id="male" />
-                        <Label htmlFor="male">Male</Label>
-                    </div>
-                    <div className="flex items-center space-x-2">
-                        <RadioGroupItem value="female" id="female" />
-                        <Label htmlFor="female">Female</Label>
-                    </div>
-                     <div className="flex items-center space-x-2">
-                        <RadioGroupItem value="other" id="other" />
-                        <Label htmlFor="other">Other</Label>
-                    </div>
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="male" id="male" />
+                    <Label htmlFor="male">Male</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="female" id="female" />
+                    <Label htmlFor="female">Female</Label>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <RadioGroupItem value="other" id="other" />
+                    <Label htmlFor="other">Other</Label>
+                  </div>
                 </RadioGroup>
               </div>
             </CardContent>
@@ -221,14 +246,14 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
   return (
     <div className="min-h-screen flex flex-col bg-background">
       <header className="flex items-center p-2 bg-primary h-[65px] text-primary-foreground">
-        <Button 
-          variant="ghost" 
-          size="icon" 
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={() => {
             if (step === 'phone') navigateTo('role-selection');
             else if (step === 'otp') setStep('phone');
             else if (step === 'details') setStep('otp');
-          }} 
+          }}
           className="hover:bg-primary/90"
         >
           <ArrowLeft className="h-6 w-6" />
@@ -236,8 +261,8 @@ export default function LoginPage({ onLoginSuccess, navigateTo }: LoginPageProps
         <h1 className="text-xl font-bold ml-4">Rider Login</h1>
       </header>
       <div className="flex-grow flex items-center justify-center p-4">
-         <Card className="w-full max-w-md border-none shadow-none">
-            {renderStep()}
+        <Card className="w-full max-w-md border-none shadow-none">
+          {renderStep()}
         </Card>
       </div>
     </div>
