@@ -113,6 +113,27 @@ function App() {
                   return;
                 }
 
+                // Try Admin Profile
+                const adminDocRef = doc(firestore, 'adminProfiles', firebaseUser.uid);
+                const adminDocSnap = await getDoc(adminDocRef);
+
+                if (adminDocSnap.exists()) {
+                  // Ensure the data matches the User type or create a placeholder
+                  const adminData = adminDocSnap.data();
+                  const appAdminUser: User = {
+                    name: adminData.name || "Admin",
+                    email: adminData.email || firebaseUser.email || "",
+                    phone: adminData.phone || ""
+                  };
+
+                  setAppUser(appAdminUser);
+                  setUserRole('admin');
+                  setCurrentScreen('admin-dashboard');
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-user', JSON.stringify(appAdminUser));
+                  if (typeof window !== "undefined") localStorage.setItem('rider-app-role', 'admin');
+                  return;
+                }
+
                 // If neither, go to role selection (e.g. fresh login but no profile created yet?)
                 setCurrentScreen('role-selection');
 
@@ -161,8 +182,17 @@ function App() {
     setCurrentScreen('captain-vehicle-selection');
   }
 
-  const handleLoginSuccess = useCallback((loggedInUser: User, fbUser: FirebaseUser) => {
+  const handleLoginSuccess = useCallback((loggedInUser: User, fbUser: FirebaseUser, role?: 'rider' | 'captain' | 'admin') => {
     setAppUser(loggedInUser);
+
+    // Explicitly set role if passed (important for signup flow)
+    let roleToUse = userRole;
+    if (role) {
+      setUserRole(role);
+      roleToUse = role;
+      if (typeof window !== "undefined") localStorage.setItem('rider-app-role', role);
+    }
+
     if (typeof window !== "undefined") {
       try {
         localStorage.setItem('rider-app-user', JSON.stringify(loggedInUser));
@@ -170,15 +200,21 @@ function App() {
         console.error("Failed to write to localStorage", e);
       }
     }
-    if (userRole === 'captain') {
+
+    if (roleToUse === 'captain') {
       setCurrentScreen('captain-dashboard');
-    } else if (userRole === 'admin') {
+    } else if (roleToUse === 'admin') {
       setCurrentScreen('admin-dashboard');
     } else {
-      // Rider signup flow is handled within LoginPage itself.
-      // This function is called for riders after details are submitted.
-      // So we can proceed to the next step.
-      onDetailsComplete();
+      // Rider
+      // Check if we need to show permissions or go Home directly
+      // onDetailsComplete will handle 'permissions' -> 'home'
+      if (roleToUse === 'rider') {
+        // Assuming rider login/signup implies basic details are done
+        onDetailsComplete(); // This goes to Permissions
+      } else {
+        onDetailsComplete();
+      }
     }
   }, [userRole, onDetailsComplete]);
 

@@ -25,12 +25,12 @@ export default function AdminCaptainsPage({ user, onLogout, navigateTo, currentS
   const { firestore, user: firebaseUser } = useFirebase();
   const { toast } = useToast();
 
-  const captainsQuery = useMemoFirebase(() => 
+  const captainsQuery = useMemoFirebase(() =>
     // Only create the query if both firestore and a logged-in user exist.
-    firestore ? collection(firestore, 'captainProfiles') : null, 
-  [firestore]);
+    firestore ? collection(firestore, 'captainProfiles') : null,
+    [firestore]);
   const { data: captains, isLoading: captainsLoading } = useCollection<CaptainProfile>(captainsQuery);
-  
+
   const handleStatusChange = async (captainId: string, newStatus: 'approved' | 'blocked') => {
     if (!firestore) return;
     const captainRef = doc(firestore, 'captainProfiles', captainId);
@@ -79,20 +79,20 @@ export default function AdminCaptainsPage({ user, onLogout, navigateTo, currentS
                     <TableCell>{captain.vehicleType || 'N/A'}</TableCell>
                     <TableCell>
                       <Badge
-                         variant={captain.status === 'approved' ? 'default' : captain.status === 'blocked' ? 'destructive' : 'secondary'}
-                         className={
-                            captain.status === 'approved' ? 'bg-green-100 text-green-800' :
+                        variant={captain.status === 'approved' ? 'default' : captain.status === 'blocked' ? 'destructive' : 'secondary'}
+                        className={
+                          captain.status === 'approved' ? 'bg-green-100 text-green-800' :
                             captain.status === 'blocked' ? 'bg-red-100 text-red-800' :
-                            'bg-yellow-100 text-yellow-800'
-                         }
+                              'bg-yellow-100 text-yellow-800'
+                        }
                       >
                         {captain.status || 'pending'}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right">
                       {captain.status !== 'approved' && (
-                        <Button 
-                          size="sm" 
+                        <Button
+                          size="sm"
                           variant="outline"
                           className="mr-2 border-green-500 text-green-600 hover:bg-green-50 hover:text-green-700"
                           onClick={() => handleStatusChange(captain.id, 'approved')}
@@ -102,8 +102,8 @@ export default function AdminCaptainsPage({ user, onLogout, navigateTo, currentS
                         </Button>
                       )}
                       {captain.status !== 'blocked' && (
-                        <Button 
-                          size="sm" 
+                        <Button
+                          size="sm"
                           variant="outline"
                           className="border-red-500 text-red-600 hover:bg-red-50 hover:text-red-700"
                           onClick={() => handleStatusChange(captain.id, 'blocked')}

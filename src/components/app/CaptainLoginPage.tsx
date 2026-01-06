@@ -4,15 +4,14 @@ import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import type { User, Screen } from '@/lib/types';
-import { ArrowLeft, Shield } from 'lucide-react';
+import { ArrowLeft, Shield, Mail, Lock, User as UserIcon, Phone, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useFirebase } from '@/firebase';
-import { User as FirebaseUser, signInAnonymously } from 'firebase/auth';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, updateProfile, sendPasswordResetEmail, User as FirebaseUser } from 'firebase/auth';
 import { useToast } from '@/hooks/use-toast';
 import { setDoc, doc, getDoc } from 'firebase/firestore';
-import { Label } from '../ui/label';
-import { RadioGroup, RadioGroupItem } from '../ui/radio-group';
-
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 
 type CaptainLoginPageProps = {
   onLoginSuccess: (user: User, firebaseUser: FirebaseUser) => void;
@@ -21,243 +20,262 @@ type CaptainLoginPageProps = {
 };
 
 export default function CaptainLoginPage({ onLoginSuccess, navigateTo, onDetailsComplete }: CaptainLoginPageProps) {
-  const [step, setStep] = useState('phone'); // 'phone', 'otp', 'details'
-  const [phone, setPhone] = useState('');
-  const [otp, setOtp] = useState('');
-  const [name, setName] = useState('');
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Form State
   const [email, setEmail] = useState('');
-  const [gender, setGender] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [gender, setGender] = useState<string>('');
+
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [forgotPasswordLoading, setForgotPasswordLoading] = useState(false);
   const { toast } = useToast();
+  const { auth, firestore } = useFirebase();
 
-  const { auth, firestore, user: firebaseUser } = useFirebase();
-
-  const handlePhoneSubmit = async (e: React.FormEvent) => {
+  const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!auth || !firestore) return;
     setIsSubmitting(true);
-    // Dummy logic: just proceed to OTP step
-    setTimeout(() => {
-      setStep('otp');
-      toast({ title: "OTP Sent", description: "Enter '123456' to proceed." });
-      setIsSubmitting(false);
-    }, 500);
-  };
 
-  const handleOtpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    if (otp === '123456') {
-      try {
-        if (!auth) throw new Error("Auth not initialized");
+    try {
+      let userToUse: FirebaseUser;
 
-        let userToUse = firebaseUser;
-        if (!userToUse) {
-          const credential = await signInAnonymously(auth);
-          userToUse = credential.user;
+      if (isSignUp) {
+        // --- SIGN UP FLOW ---
+        if (!name || !email || !password || !gender || !phone) {
+          throw new Error("All fields are required for Captain Registration.");
         }
 
-        if (firestore && userToUse) {
-          const captainDocRef = doc(firestore, 'captainProfiles', userToUse.uid);
-          const captainDoc = await getDoc(captainDocRef);
+        // 1. Create Auth User
+        const credential = await createUserWithEmailAndPassword(auth, email, password);
+        userToUse = credential.user;
 
-          if (captainDoc.exists()) {
-            const captainData = captainDoc.data() as any;
+        // 2. Update Display Name
+        await updateProfile(userToUse, { displayName: name });
 
-            // Check STATUS
-            if (captainData.status === 'blocked') {
-              toast({ variant: 'destructive', title: "Account Blocked", description: "Please contact support." });
-              return;
-            }
-
-            // If pending, just show toast for now (in real app, redirect to pending screen)
-            if (captainData.status === 'pending') {
-              toast({ title: "Approval Pending", description: "Your account is under verification." });
-              // Proceed to login, but dashboard will show "Pending" state
-            }
-
-            toast({ title: "Welcome Captain!", description: `Logged in as ${captainData.name}` });
-            onLoginSuccess({
-              name: captainData.name,
-              email: captainData.email,
-              phone: captainData.phoneNumber,
-              gender: captainData.gender
-            }, userToUse);
-            // If details were not complete (unlikely if profile exists), we might need logic here. 
-            // But assuming profile existence = complete details + vehicle details
-            // We need to confirm if vehicle details exist, if not, maybe redirect to vehicle details?
-            // For now, assume login success.
-            return;
-          }
-        }
-
-        setStep('details');
-        toast({ title: "Phone number verified!", description: "Let's create your captain profile." });
-      } catch (error: any) {
-        toast({ variant: 'destructive', title: "Authentication failed", description: error.message });
-      }
-    } else {
-      toast({ variant: 'destructive', title: "Invalid OTP", description: "Please enter '123456'." });
-    }
-    setIsSubmitting(false);
-  };
-
-  const handleDetailsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (name && phone && firebaseUser && firestore && gender) {
-      setIsSubmitting(true);
-      const newUser: User = { name, email, phone: `+91${phone}`, gender };
-      try {
-        const captainProfileRef = doc(firestore, "captainProfiles", firebaseUser.uid);
-
-        const captainProfileData = {
-          id: firebaseUser.uid,
-          phoneNumber: `+91${phone}`,
-          name: name,
-          email: email,
-          gender: gender,
-          status: 'approved', // Default status is now approved
+        // 3. Create Captain Profile
+        // Note: Status is 'approved' for demo, 'pending' for real apps
+        const newCaptainData = {
+          id: userToUse.uid,
+          name,
+          email,
+          phoneNumber: phone, // Phone is mandatory for captains usually
+          gender,
+          status: 'approved',
+          vehicleType: 'Bike', // Default, will change in vehicle selection
+          isOnline: false,
+          createdAt: new Date().toISOString()
         };
 
-        await setDoc(captainProfileRef, captainProfileData, { merge: true });
+        await setDoc(doc(firestore, "captainProfiles", userToUse.uid), newCaptainData);
 
-        // This is a temporary login success to store user data. The final one happens after vehicle selection.
-        onLoginSuccess(newUser, firebaseUser);
-        onDetailsComplete();
+        toast({ title: "Welcome Captain! 🫡", description: "Let's set up your vehicle." });
 
-      } catch (error: any) {
-        toast({ variant: 'destructive', title: "Profile creation failed", description: error.message });
-      } finally {
-        setIsSubmitting(false);
+        // Pass minimal user object and trigger next steps
+        const userObj: User = { name, email, phone, gender: gender as any };
+        onLoginSuccess(userObj, userToUse);
+        onDetailsComplete(); // Move to vehicle selection
+
+      } else {
+        // --- LOGIN FLOW ---
+        if (!email || !password) throw new Error("Please enter email and password.");
+
+        const credential = await signInWithEmailAndPassword(auth, email, password);
+        userToUse = credential.user;
+
+        // Fetch Profile
+        const captainDoc = await getDoc(doc(firestore, 'captainProfiles', userToUse.uid));
+
+        if (captainDoc.exists()) {
+          const data = captainDoc.data() as any;
+
+          if (data.status === 'blocked') throw new Error("Your account has been blocked.");
+          // if (data.status === 'pending') ... logic for pending
+
+          onLoginSuccess({
+            name: data.name,
+            email: data.email,
+            phone: data.phoneNumber,
+            gender: data.gender
+          }, userToUse);
+
+          toast({ title: "Welcome back, Captain!", description: "Ready to take rides?" });
+        } else {
+          // Fallback / Error
+          toast({ variant: 'destructive', title: "No Captain Profile Found", description: "This email is not registered as a Captain." });
+        }
       }
-    } else {
-      toast({ variant: 'destructive', title: "Missing Details", description: "Please fill out all required fields." });
+    } catch (error: any) {
+      console.error("Auth Error:", error);
+      let msg = error.message;
+      if (error.code === 'auth/email-already-in-use') msg = "Email already registered.";
+      if (error.code === 'auth/invalid-credential') msg = "Invalid credentials.";
+      toast({ variant: 'destructive', title: "Login Failed", description: msg });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-
-  const renderPhoneStep = () => (
-    <form onSubmit={handlePhoneSubmit}>
-      <CardHeader className="relative items-center text-center pt-10">
-        <Button variant="ghost" size="icon" onClick={() => navigateTo('role-selection')} className="absolute top-4 left-4">
-          <ArrowLeft />
-        </Button>
-        <div className="p-2 border-2 border-primary rounded-full w-fit">
-          <Shield className="h-8 w-8 text-primary" />
-        </div>
-        <CardTitle className="pt-2">Captain Login</CardTitle>
-        <CardDescription>Manage your rides and earnings</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 px-6 pb-2">
-        <p className="text-sm text-muted-foreground">Enter your registered mobile number</p>
-        <div className="flex items-center gap-2">
-          <div className="flex items-center justify-center p-3 h-12 w-16 border rounded-md bg-secondary">
-            <span className="text-base">+91</span>
-          </div>
-          <Input
-            id="phone"
-            type="tel"
-            placeholder="10-digit mobile number"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            className="h-12 text-base"
-            required
-            pattern="\d{10}"
-            title="Please enter a 10-digit phone number"
-          />
-        </div>
-      </CardContent>
-      <CardFooter className="flex flex-col gap-4 p-6">
-        <Button type="submit" className="w-full h-12 text-base" disabled={phone.length !== 10 || isSubmitting}>
-          {isSubmitting ? "Sending OTP..." : "Send OTP"}
-        </Button>
-        <p className="text-xs text-muted-foreground text-center px-4 pt-2">
-          By continuing, you agree to our <a href="#" className="underline">Terms of Service</a> & <a href="#" className="underline">Privacy Policy</a>.
-        </p>
-      </CardFooter>
-    </form>
-  );
-
-  const renderOtpStep = () => (
-    <form onSubmit={handleOtpSubmit}>
-      <CardHeader className="relative items-center text-center pt-10">
-        <Button variant="ghost" size="icon" onClick={() => setStep('phone')} className="absolute top-4 left-4">
-          <ArrowLeft />
-        </Button>
-        <CardTitle>Enter OTP</CardTitle>
-        <CardDescription>A 6-digit code was sent to +91 {phone}</CardDescription>
-      </CardHeader>
-      <CardContent className="px-6">
-        <Input
-          id="otp"
-          type="text"
-          placeholder="_ _ _ _ _ _"
-          value={otp}
-          onChange={(e) => setOtp(e.target.value)}
-          className="h-14 text-center text-2xl tracking-[1em]"
-          maxLength={6}
-          required
-        />
-      </CardContent>
-      <CardFooter className="p-6">
-        <Button type="submit" className="w-full h-12 text-base" disabled={otp.length !== 6 || isSubmitting}>
-          {isSubmitting ? "Verifying..." : "Verify & Continue"}
-        </Button>
-      </CardFooter>
-    </form>
-  );
-
-  const renderDetailsStep = () => (
-    <form onSubmit={handleDetailsSubmit}>
-      <CardHeader className="relative items-center text-center pt-10">
-        <Button variant="ghost" size="icon" onClick={() => setStep('otp')} className="absolute top-4 left-4">
-          <ArrowLeft />
-        </Button>
-        <CardTitle>Your Details</CardTitle>
-        <CardDescription>Tell us a bit about yourself.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 px-6">
-        <div className="space-y-2">
-          <Label htmlFor="name">Full Name</Label>
-          <Input id="name" type="text" placeholder="Your full name" value={name} onChange={(e) => setName(e.target.value)} required />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="email">Email Address</Label>
-          <Input id="email" type="email" placeholder="your.email@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        </div>
-        <div className="space-y-2">
-          <Label>Gender</Label>
-          <RadioGroup onValueChange={setGender} value={gender} className="flex gap-4 pt-2">
-            <div className="flex items-center space-x-2">
-              <RadioGroupItem value="male" id="male" />
-              <Label htmlFor="male">Male</Label>
-            </div>
-            <div className="flex items-center space-x-2">
-              <RadioGroupItem value="female" id="female" />
-              <Label htmlFor="female">Female</Label>
-            </div>
-            <div className="flex items-center space-x-2">
-              <RadioGroupItem value="other" id="other" />
-              <Label htmlFor="other">Other</Label>
-            </div>
-          </RadioGroup>
-        </div>
-      </CardContent>
-      <CardFooter className="p-6">
-        <Button type="submit" className="w-full h-12 text-base" disabled={!name || !email || !gender || isSubmitting}>
-          {isSubmitting ? "Saving..." : "Next"}
-        </Button>
-      </CardFooter>
-    </form>
-  );
-
+  const handleForgotPassword = async () => {
+    if (!email) {
+      toast({ variant: 'destructive', title: "Email Required", description: "Please enter your email address first." });
+      return;
+    }
+    if (!auth) return;
+    setForgotPasswordLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, email);
+      toast({ title: "Check your email", description: "Password reset link sent." });
+    } catch (err: any) {
+      toast({ variant: 'destructive', title: "Error", description: err.message });
+    } finally {
+      setForgotPasswordLoading(false);
+    }
+  }
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-secondary/30 p-4">
-      <Card className="w-full max-w-sm shadow-2xl">
-        {step === 'phone' && renderPhoneStep()}
-        {step === 'otp' && renderOtpStep()}
-        {step === 'details' && renderDetailsStep()}
-      </Card>
+    <div className="min-h-screen flex flex-col bg-slate-900 text-white">
+      <header className="flex items-center p-4 bg-transparent absolute top-0 w-full z-10">
+        <Button variant="ghost" size="icon" onClick={() => navigateTo('role-selection')} className="mr-2 hover:bg-white/10 text-white">
+          <ArrowLeft className="h-6 w-6" />
+        </Button>
+      </header>
+
+      <div className="flex-grow flex items-center justify-center p-4 relative overflow-hidden">
+        {/* Abstract Background Shapes */}
+        <div className="absolute top-[-10%] right-[-10%] w-64 h-64 bg-yellow-500/20 rounded-full blur-3xl rounded-bl-none"></div>
+        <div className="absolute bottom-[-10%] left-[-10%] w-80 h-80 bg-primary/20 rounded-full blur-3xl"></div>
+
+        <Card className="w-full max-w-md border-slate-800 bg-slate-950/80 backdrop-blur-xl shadow-2xl relative z-10">
+          <CardHeader className="text-center pb-2 pt-8">
+            <div className="mx-auto bg-gradient-to-br from-yellow-400 to-yellow-600 p-3 rounded-2xl shadow-lg mb-4 w-16 h-16 flex items-center justify-center">
+              <Shield className="h-8 w-8 text-black" />
+            </div>
+            <CardTitle className="text-3xl font-bold tracking-tight text-white">
+              {isSignUp ? "Join as Captain" : "Captain Login"}
+            </CardTitle>
+            <CardDescription className="text-slate-400">
+              {isSignUp ? "Earn on your own schedule" : "Manage rides and earnings"}
+            </CardDescription>
+          </CardHeader>
+
+          <CardContent className="space-y-6 pt-2">
+            <form onSubmit={handleAuth} className="space-y-4">
+
+              {/* --- SIGN UP FIELDS --- */}
+              {isSignUp && (
+                <div className="space-y-4 animate-in fade-in slide-in-from-top-4 duration-300">
+                  <div className="space-y-2">
+                    <Label className="text-slate-300">Full Name</Label>
+                    <div className="relative">
+                      <UserIcon className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                      <Input placeholder="Your Name" value={name} onChange={e => setName(e.target.value)} className="pl-9 bg-slate-900 border-slate-800 text-white" required />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label className="text-slate-300">Mobile Number</Label>
+                      <div className="relative">
+                        <Phone className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                        <Input type="tel" placeholder="987..." value={phone} onChange={e => setPhone(e.target.value)} className="pl-9 bg-slate-900 border-slate-800 text-white" required />
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label className="text-slate-300">Gender</Label>
+                      <RadioGroup onValueChange={setGender} value={gender} className="flex gap-2 pt-1">
+                        <div className="flex items-center justify-center w-8 h-8 rounded-full bg-slate-900 border border-slate-700 cursor-pointer has-[:checked]:bg-yellow-500 has-[:checked]:text-black transition-colors">
+                          <RadioGroupItem value="male" id="cm" className="sr-only" />
+                          <Label htmlFor="cm" className="cursor-pointer text-xs font-bold">M</Label>
+                        </div>
+                        <div className="flex items-center justify-center w-8 h-8 rounded-full bg-slate-900 border border-slate-700 cursor-pointer has-[:checked]:bg-yellow-500 has-[:checked]:text-black transition-colors">
+                          <RadioGroupItem value="female" id="cf" className="sr-only" />
+                          <Label htmlFor="cf" className="cursor-pointer text-xs font-bold">F</Label>
+                        </div>
+                        <div className="flex items-center justify-center w-8 h-8 rounded-full bg-slate-900 border border-slate-700 cursor-pointer has-[:checked]:bg-yellow-500 has-[:checked]:text-black transition-colors">
+                          <RadioGroupItem value="other" id="co" className="sr-only" />
+                          <Label htmlFor="co" className="cursor-pointer text-xs font-bold">O</Label>
+                        </div>
+                      </RadioGroup>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* --- COMMON FIELDS --- */}
+              <div className="space-y-2">
+                <Label className="text-slate-300">Email Address</Label>
+                <div className="relative">
+                  <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                  <Input
+                    type="email"
+                    placeholder="captain@example.com"
+                    value={email}
+                    onChange={e => setEmail(e.target.value)}
+                    className="pl-9 bg-slate-900 border-slate-800 text-white placeholder:text-slate-600"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between items-center">
+                  <Label className="text-slate-300">Password</Label>
+                  {!isSignUp && (
+                    <button type="button" onClick={handleForgotPassword} disabled={forgotPasswordLoading} className="text-xs text-yellow-500 hover:text-yellow-400 font-semibold hover:underline bg-transparent border-0 p-0 h-auto">
+                      {forgotPasswordLoading ? "Sending..." : "Forgot Password?"}
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-3 h-4 w-4 text-slate-500" />
+                  <Input
+                    type={showPassword ? "text" : "password"}
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    className="pl-9 pr-9 bg-slate-900 border-slate-800 text-white placeholder:text-slate-600"
+                    required
+                    minLength={6}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-3 text-slate-500 hover:text-yellow-500"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <Button type="submit" className="w-full h-12 text-base font-bold shadow-lg mt-4 bg-yellow-500 text-black hover:bg-yellow-400" disabled={isSubmitting}>
+                {isSubmitting ? (
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Processing...</>
+                ) : (
+                  isSignUp ? "Register & Start Driving" : "Login to Dashboard"
+                )}
+              </Button>
+            </form>
+
+            <div className="text-center pt-4">
+              <p className="text-sm text-slate-400">
+                {isSignUp ? "Have a Captain account?" : "New to driving with us?"}
+                <Button
+                  variant="link"
+                  className="font-bold text-base ml-1 text-white hover:text-yellow-400 p-0 h-auto"
+                  onClick={() => setIsSignUp(!isSignUp)}
+                >
+                  {isSignUp ? "Login" : "Register"}
+                </Button>
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }
